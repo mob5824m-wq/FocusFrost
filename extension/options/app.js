@@ -12,6 +12,15 @@
   const masterLabelEl = document.getElementById('masterLabel');
   const sideStatusEl = document.getElementById('sideStatus');
   const sideBlockedEl = document.getElementById('sideBlocked');
+  const sideVersionEl = document.getElementById('sideVersion');
+  if (sideVersionEl) {
+    try {
+      const version = chrome.runtime.getManifest().version;
+      sideVersionEl.textContent = `v${version} · local only`;
+    } catch (_) {
+      sideVersionEl.textContent = 'local only';
+    }
+  }
 
   /* ------------------------------------------------------------------ */
   /* navigation                                                         */

@@ -145,6 +145,12 @@
 
     if (msg.type === 'pause') {
       pause = msg.pause || pause;
+      paused = !!(pause && pause.active);
+      if (msg.behavior) behavior = Object.assign({ showChip: true }, msg.behavior);
+      if (msg.enabled === false) {
+        teardown();
+        return;
+      }
       render();
       return;
     }
@@ -152,6 +158,7 @@
     if (msg.type === 'closed' || msg.type === 'blocked') {
       // The worker is closing us or moving us to a gate/blocked page.
       dead = true;
+      stopLoops();
       teardown();
     }
   }
@@ -164,22 +171,23 @@
 
   let lastBeat = 0;
   function beat(force) {
+    if (dead) return;
     const now = Date.now();
     if (!force && now - lastBeat < 1000) return;
     lastBeat = now;
     if (!port) connect();
-    else safePost({ type: 'heartbeat', host, focused: isFocused() });
+    else safePost({ type: 'heartbeat', host, href: location.href, focused: isFocused() });
   }
 
   // Anything that looks like leaving is reported immediately so the worker can
   // react without waiting for the next beat.
   function hurry() {
-    beat(false);
+    beat(true);
   }
 
   document.addEventListener('visibilitychange', hurry, true);
   window.addEventListener('blur', hurry, true);
-  window.addEventListener('focus', () => beat(false), true);
+  window.addEventListener('focus', () => beat(true), true);
   window.addEventListener('pagehide', () => {
     safePost({ type: 'bye', host });
   });
@@ -187,7 +195,13 @@
     safePost({ type: 'bye', host });
   });
 
-  setInterval(() => beat(false), 1000);
+  const beatTimer = setInterval(() => beat(false), 1000);
+  let originTimer = null;
+
+  function stopLoops() {
+    clearInterval(beatTimer);
+    if (originTimer) clearInterval(originTimer);
+  }
 
   /* ---------------- chip UI ---------------- */
 
@@ -464,7 +478,8 @@
   // Single-page apps swap the URL without a navigation event. If the user
   // leaves the tracked domain entirely, tell the worker so the visit can end.
   let lastOrigin = origin;
-  setInterval(() => {
+  originTimer = setInterval(() => {
+    if (dead) return;
     if (location.origin !== lastOrigin) {
       lastOrigin = location.origin;
       safePost({ type: 'bye', host: lastOrigin });

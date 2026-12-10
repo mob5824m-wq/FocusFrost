@@ -365,15 +365,14 @@
     ]);
     toggle.addEventListener('click', (e) => e.stopPropagation());
 
+    const lockChip = el('span', { class: 'badge off', text: App.human(site.cooldownSeconds) + ' lock' });
+    const graceChip = el('span', { class: 'badge off', text: App.human(site.graceSeconds) + ' grace' });
+    const capChip = el('span', { class: 'badge off', text: App.human(site.maxSessionSeconds) + ' cap' });
+
     const top = el('div', { class: 'site-top' }, [
       faviconCell(site),
       el('div', {}, [el('div', { class: 'site-name', text: site.label }), el('div', { class: 'site-host', text: site.pattern })]),
-      el('div', { class: 'site-chips' }, [
-        chip,
-        el('span', { class: 'badge off', text: App.human(site.cooldownSeconds) + ' lock' }),
-        el('span', { class: 'badge off', text: App.human(site.graceSeconds) + ' grace' }),
-        el('span', { class: 'badge off', text: App.human(site.maxSessionSeconds) + ' cap' }),
-      ]),
+      el('div', { class: 'site-chips' }, [chip, lockChip, graceChip, capChip]),
       toggle,
     ]);
     top.addEventListener('click', (e) => {
@@ -392,6 +391,7 @@
         hint: 'How long the site stays locked once a visit ends badly.',
         onChange: (v) => {
           site.cooldownSeconds = v * 60;
+          lockChip.textContent = App.human(site.cooldownSeconds) + ' lock';
           App.touch();
         },
       }),
@@ -405,6 +405,7 @@
         hint: 'Free time at the start of a visit. 0 means leaving immediately locks the site.',
         onChange: (v) => {
           site.graceSeconds = v;
+          graceChip.textContent = App.human(site.graceSeconds) + ' grace';
           App.touch();
         },
       }),
@@ -418,6 +419,7 @@
         hint: 'Focused time before the tab closes itself, even if you are being good.',
         onChange: (v) => {
           site.maxSessionSeconds = v * 60;
+          capChip.textContent = App.human(site.maxSessionSeconds) + ' cap';
           App.touch();
         },
       }),
@@ -909,12 +911,12 @@
                     class: 'day' + (block.days.includes(idx) ? ' on' : ''),
                     text: name.slice(0, 2),
                     title: name,
-                    onclick: () => {
+                    onclick: (e) => {
                       if (block.days.includes(idx)) block.days = block.days.filter((d) => d !== idx);
                       else block.days = block.days.concat(idx).sort();
                       const on = block.days.includes(idx);
-                      e.target.classList.toggle('on', on);
-                      e.target.setAttribute('aria-pressed', on ? 'true' : 'false');
+                      e.currentTarget.classList.toggle('on', on);
+                      e.currentTarget.setAttribute('aria-pressed', on ? 'true' : 'false');
                       App.touch(true);
                     },
                   })
@@ -1168,7 +1170,7 @@
       ])
     );
 
-    const log = (st.log || []).filter((e) => e.kind === 'intention ' .trim() || e.kind === 'turned-away' || e.kind === 'intervention');
+    const log = (st.log || []).filter((e) => e.kind === 'intention' || e.kind === 'turned-away' || e.kind === 'intervention');
     const intentions = log.filter((e) => e.kind === 'intention');
 
     frag.appendChild(
@@ -1268,14 +1270,14 @@
       {
         title: 'Cooling-down page',
         blurb: 'What you see instead of a locked site.',
-        path: '../blocked/blocked.html?site=youtube.com&reason=cooldown&until=' + (Date.now() + 420000),
-        note: 'The countdown is live; the pause panel works from here.',
+        path: '../blocked/blocked.html?site=youtube.com&reason=cooldown&preview=1&until=' + (Date.now() + 420000),
+        note: 'Live preview — countdown and pause panel run without spending a real pause.',
       },
       {
         title: 'Intervention screen',
         blurb: 'The friction gate from the Friction page, on its own.',
-        path: '../intervention/intervention.html?site=youtube.com&label=YouTube&target=%23',
-        note: 'Also previewed inline under Friction.',
+        path: '../intervention/intervention.html?site=youtube.com&label=YouTube&target=%23&preview=1',
+        note: 'Live preview — nothing is recorded or navigated.',
       },
     ];
 
@@ -1376,18 +1378,52 @@
     });
     frag.appendChild(fileInput);
 
+    function holdActionButton(opts) {
+      const seconds = Math.round(((App.settings && App.settings.pause && App.settings.pause.holdMs) || 6000) / 1000);
+      const fill = el('span', { class: 'hold-fill' });
+      const label = el('span', { class: 'hold-label', text: `Hold ${seconds}s — ${opts.label}` });
+      const btn = el('button', { type: 'button', class: 'hold hold-opt' + (opts.danger ? ' hold-danger' : '') }, [fill, label]);
+      if (window.FFHold) {
+        const ctrl = window.FFHold.create({
+          el: btn,
+          fill,
+          durationMs: () => (App.settings && App.settings.pause ? App.settings.pause.holdMs : 6000),
+          onStart: () => {
+            btn.classList.add('holding');
+            label.textContent = 'Keep holding…';
+          },
+          onTick: ({ secondsLeft }) => {
+            label.textContent = `${secondsLeft}s — keep holding`;
+          },
+          onCancel: () => {
+            btn.classList.remove('holding');
+            const s = Math.round(ctrl.duration() / 1000);
+            label.textContent = `Hold ${s}s — ${opts.label}`;
+          },
+          onComplete: async () => {
+            btn.classList.remove('holding');
+            label.textContent = opts.working || 'Working…';
+            await opts.onComplete();
+            ctrl.reset();
+          },
+        });
+        ctrl.attach();
+      }
+      return btn;
+    }
+
     frag.appendChild(
       group('Emergency exits', [
         el('div', { class: 'row-card' }, [
           el('div', { class: 'rc-text' }, [
             el('h3', { text: 'Clear every cooldown' }),
-            el('p', { text: 'Lifts all lockouts and ends the current pause. For the genuine edge case, not for a weak moment.' }),
+            el('p', { text: 'Lifts all lockouts and ends the current pause. Guarded by the same hold gesture as pausing.' }),
           ]),
-          el('button', {
-            class: 'btn btn-sm btn-danger',
-            text: 'Release everything',
-            onclick: async () => {
-              if (!confirm('Release every cooldown and end the current pause?')) return;
+          holdActionButton({
+            label: 'release all',
+            danger: true,
+            working: 'Clearing…',
+            onComplete: async () => {
               await App.send({ type: 'clearCooldowns' });
               await App.load();
               App.refreshPane();
@@ -1400,11 +1436,10 @@
             el('h3', { text: 'Reset statistics' }),
             el('p', { text: 'Clears today’s counts, focus time, intentions and the activity log. Settings are kept.' }),
           ]),
-          el('button', {
-            class: 'btn btn-sm',
-            text: 'Reset stats',
-            onclick: async () => {
-              if (!confirm('Reset all statistics and clear the activity log?')) return;
+          holdActionButton({
+            label: 'reset stats',
+            working: 'Resetting…',
+            onComplete: async () => {
               await App.send({ type: 'resetStats' });
               await App.load();
               App.refreshPane();
@@ -1422,11 +1457,11 @@
             el('h3', { text: 'Reset FocusFrost completely' }),
             el('p', { class: 'warn', text: 'Deletes your sites, rules, schedules and history and returns to the stock defaults.' }),
           ]),
-          el('button', {
-            class: 'btn btn-sm btn-danger',
-            text: 'Factory reset',
-            onclick: async () => {
-              if (!confirm('Delete all FocusFrost settings and history?')) return;
+          holdActionButton({
+            label: 'factory reset',
+            danger: true,
+            working: 'Resetting…',
+            onComplete: async () => {
               const defaults = Config.defaultSettings();
               App.settings = defaults;
               App.dirty = true;
@@ -1439,6 +1474,12 @@
     );
 
     const info = App.status || {};
+    let manifestVersion = '';
+    try {
+      manifestVersion = chrome.runtime.getManifest().version || '';
+    } catch (_) {
+      manifestVersion = '';
+    }
     frag.appendChild(
       group('About', [
         el('div', { style: 'padding:16px' }, [
@@ -1446,7 +1487,7 @@
             'FocusFrost stores everything in chrome.storage.local and mirrors settings to chrome.storage.sync. ' +
             'No accounts, no analytics, no network requests — the only external fetches are favicons on this page.' }),
           el('p', { class: 'tiny dim', style: 'margin-top:8px', text:
-            `Version 1.1.0 · ${info.sites ? info.sites.length : 0} sites · ${Object.keys(info).length ? 'worker connected' : 'worker offline'}` }),
+            `${manifestVersion ? 'Version ' + manifestVersion + ' · ' : ''}${info.sites ? info.sites.length : 0} sites · ${Object.keys(info).length ? 'worker connected' : 'worker offline'}` }),
         ]),
       ])
     );
@@ -1487,8 +1528,12 @@
   const REFRESHERS = {
     overview: renderOverview,
     sites: renderSites,
+    friction: renderFriction,
+    guardrails: renderGuardrails,
     schedule: renderSchedule,
+    pause: renderPause,
     intentions: renderIntentions,
+    advanced: renderAdvanced,
   };
 
   window.FFSections = { SECTIONS, RENDERERS, REFRESHERS, icon };

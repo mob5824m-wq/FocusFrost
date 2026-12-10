@@ -302,6 +302,50 @@ body.app { min-height: 100vh; }
 .danger { border-color: rgba(255, 123, 138, 0.26); }
 .danger .group-title { color: var(--coral); border-color: rgba(255, 123, 138, 0.2); }
 
+/* hold-to-confirm buttons in Advanced */
+.hold.hold-opt {
+  position: relative;
+  overflow: hidden;
+  height: 34px;
+  padding: 0 14px;
+  min-width: 170px;
+  border-radius: 10px;
+  border: 1px solid rgba(127, 211, 255, 0.3);
+  background: linear-gradient(180deg, rgba(127, 211, 255, 0.12), rgba(74, 157, 245, 0.08));
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  flex: none;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.hold.hold-opt.hold-danger {
+  border-color: rgba(255, 123, 138, 0.38);
+  background: rgba(255, 123, 138, 0.09);
+  color: var(--coral);
+}
+.hold.hold-opt.holding { border-color: rgba(127, 211, 255, 0.85); }
+.hold.hold-opt.hold-danger.holding { border-color: rgba(255, 123, 138, 0.85); }
+.hold.hold-opt .hold-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 0%;
+  background: linear-gradient(90deg, rgba(74, 157, 245, 0.72), rgba(127, 211, 255, 0.88));
+  transition: width 0.06s linear, background 0.2s;
+  pointer-events: none;
+}
+.hold.hold-opt.hold-danger .hold-fill {
+  background: linear-gradient(90deg, rgba(255, 92, 114, 0.65), rgba(255, 123, 138, 0.85));
+}
+.hold.hold-opt .hold-fill.done { background: linear-gradient(90deg, var(--mint), #7ff0c8); }
+.hold.hold-opt .hold-label { position: relative; pointer-events: none; white-space: nowrap; }
+
 .empty-note {
   text-align: center;
   padding: 26px 16px;

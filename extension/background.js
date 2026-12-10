@@ -18,6 +18,7 @@ const Engine = self.FFEngine;
 
 const CFG_KEY = 'ff_settings';
 const STATE_KEY = 'ff_state';
+const PASS_KEY = 'ff_pending_pass';
 const BLOCKED_PAGE = 'blocked/blocked.html';
 const INTERVENTION_PAGE = 'intervention/intervention.html';
 const TICK_ALARM = 'ff-tick';
@@ -27,6 +28,8 @@ let state = Engine.emptyState(Date.now());
 
 /** tabId -> Port from a content script */
 const ports = new Map();
+/** live ports from open toolbar popups (so clicking the popup does not blur-close the active tab) */
+const popupPorts = new Set();
 /** crude de-dupe so one navigation is not counted as five blocks */
 const recentBlocks = new Map();
 /** tabId -> { site, until }: tabs that just cleared their intervention */
@@ -53,6 +56,23 @@ const ready = (async function boot() {
   }
   cfg = Config.normalizeSettings(storedCfg);
   state = Engine.normalizeState(local[STATE_KEY], Date.now());
+  // Restore any in-flight intervention passes that survived a worker sleep.
+  try {
+    if (chrome.storage.session) {
+      const sess = await chrome.storage.session.get(PASS_KEY);
+      const savedPasses = sess && sess[PASS_KEY];
+      if (savedPasses && typeof savedPasses === 'object') {
+        const now = Date.now();
+        for (const [id, pass] of Object.entries(savedPasses)) {
+          if (pass && pass.site && Number(pass.until) > now) {
+            pendingPass.set(Number(id), { site: pass.site, until: Number(pass.until) });
+          }
+        }
+      }
+    }
+  } catch (_) {
+    /* session storage unavailable */
+  }
   Engine.rollDay(state, Date.now());
   Engine.expirePause(state, Date.now());
   await ensureAlarms();
@@ -123,12 +143,13 @@ function isOurPage(url) {
   return typeof url === 'string' && url.startsWith(chrome.runtime.getURL(''));
 }
 
-function blockedUrl(decision) {
+function blockedUrl(decision, target) {
   const params = new URLSearchParams();
   params.set('site', decision.site || '');
   params.set('reason', decision.reason || 'cooldown');
   if (decision.until) params.set('until', String(decision.until));
   if (decision.otherTabId) params.set('otherTab', String(decision.otherTabId));
+  if (target && /^https?:\/\//i.test(target)) params.set('target', target);
   return chrome.runtime.getURL(`${BLOCKED_PAGE}?${params.toString()}`);
 }
 
@@ -144,15 +165,34 @@ function interventionUrl(decision, target, mode, tabId) {
   return chrome.runtime.getURL(`${INTERVENTION_PAGE}?${params.toString()}`);
 }
 
+function syncPassesToSession() {
+  try {
+    if (!chrome.storage.session) return;
+    const obj = {};
+    const now = Date.now();
+    for (const [id, pass] of pendingPass) {
+      if (now <= pass.until) obj[String(id)] = pass;
+    }
+    chrome.storage.session.set({ [PASS_KEY]: obj }).catch(() => {});
+  } catch (_) {
+    /* optional */
+  }
+}
+
 /** Did this tab already sit through its intervention for this site? */
 function hasPassed(tabId, site, now) {
   const pass = pendingPass.get(tabId);
   if (!pass) return false;
   if (now > pass.until || pass.site !== site) {
     pendingPass.delete(tabId);
+    syncPassesToSession();
     return false;
   }
   return true;
+}
+
+function consumePass(tabId) {
+  if (pendingPass.delete(tabId)) syncPassesToSession();
 }
 
 function grantPass(tabId, site, now) {
@@ -161,6 +201,7 @@ function grantPass(tabId, site, now) {
   if (pendingPass.size > 200) {
     for (const [id, pass] of pendingPass) if (now > pass.until) pendingPass.delete(id);
   }
+  syncPassesToSession();
 }
 
 function blockKey(tabId, decision, now) {
@@ -241,7 +282,7 @@ function broadcastStatus() {
   const snap = Engine.snapshot(state, cfg, Date.now());
   for (const port of ports.values()) {
     try {
-      port.postMessage({ type: 'pause', pause: snap.pause, enabled: snap.enabled });
+      port.postMessage({ type: 'pause', pause: snap.pause, enabled: snap.enabled, behavior: cfg.behavior });
     } catch (_) {
       /* closed */
     }
@@ -303,7 +344,7 @@ async function actOnTab(tabId, decision, opts) {
   if (decision.action === 'block') {
     if (!markBlocked(tabId, decision, now)) return;
     try {
-      await chrome.tabs.update(tabId, { url: blockedUrl(decision) });
+      await chrome.tabs.update(tabId, { url: blockedUrl(decision, options.target || '') });
     } catch (err) {
       // The tab may have gone away mid-redirect; anything else is worth knowing.
       console.warn('[FocusFrost] could not redirect tab', tabId, err);
@@ -359,7 +400,12 @@ async function guardNavigation(tabId, url) {
   const site = trackedPatternForUrl(url);
   const skipIntervention = hasPassed(tabId, site.pattern, now);
   const decision = Engine.evaluateNavigation(state, cfg, site.pattern, tabId, now, { skipIntervention });
-  if (skipIntervention) pendingPass.delete(tabId);
+  if (skipIntervention) consumePass(tabId);
+  const st = state.sites[site.pattern];
+  if (st && st.session && st.session.tabId === tabId && st.session.windowId === -1) {
+    const tab = await safeTabGet(tabId);
+    if (tab && tab.windowId != null) st.session.windowId = tab.windowId;
+  }
   persistSoon();
   if (decision.action === 'block' || decision.action === 'intervene') {
     await actOnTab(tabId, decision, { target: url });
@@ -399,13 +445,26 @@ chrome.tabs.onActivated.addListener((info) => {
     serial(async () => {
       const prev = lastActiveTabId;
       lastActiveTabId = info.tabId;
-      if (prev !== null && prev !== info.tabId) {
-        const pattern = patternForTab(prev);
-        if (pattern) {
-          const decision = Engine.recordLeave(state, cfg, pattern, Date.now(), Engine.REASONS.BLUR);
-          persistSoon();
-          await actOnTab(prev, decision);
-        }
+      const now = Date.now();
+      const leftTabs = new Set();
+
+      if (prev !== null && prev !== info.tabId) leftTabs.add(prev);
+
+      // Also catch sessions whose tab lost focus in this window even if the
+      // service worker woke from sleep and forgot `lastActiveTabId`.
+      for (const key of Object.keys(state.sites)) {
+        const st = state.sites[key];
+        if (!st.session || st.session.tabId === info.tabId) continue;
+        if (info.windowId != null && st.session.windowId > 0 && st.session.windowId !== info.windowId) continue;
+        leftTabs.add(st.session.tabId);
+      }
+
+      for (const tabId of leftTabs) {
+        const pattern = patternForTab(tabId);
+        if (!pattern) continue;
+        const decision = Engine.recordLeave(state, cfg, pattern, now, Engine.REASONS.BLUR);
+        persistSoon();
+        await actOnTab(tabId, decision);
       }
       updateBadge();
     })
@@ -416,6 +475,9 @@ chrome.windows.onFocusChanged.addListener((windowId) => {
   if (windowId !== chrome.windows.WINDOW_ID_NONE) return;
   ready.then(() =>
     serial(async () => {
+      // Clicking the FocusFrost toolbar popup briefly shifts window focus away
+      // from the page; do not punish the user for opening our own popup.
+      if (popupPorts.size > 0) return;
       // You alt-tabbed to another app (or another virtual desktop): every
       // tracked tab that is past its grace window gets closed right now.
       const victims = [];
@@ -470,6 +532,11 @@ chrome.tabs.onReplaced.addListener((addedTabId, removedTabId) => {
 /* ------------------------------------------------------------------ */
 
 chrome.runtime.onConnect.addListener((port) => {
+  if (port.name === 'focusfrost-popup') {
+    popupPorts.add(port);
+    port.onDisconnect.addListener(() => popupPorts.delete(port));
+    return;
+  }
   if (port.name !== 'focusfrost') return;
   const senderTab = port.sender && port.sender.tab;
   const tabId = senderTab ? senderTab.id : null;
@@ -499,11 +566,15 @@ chrome.runtime.onConnect.addListener((port) => {
           pattern = site.pattern;
           const skipIntervention = hasPassed(tabId, site.pattern, now);
           const decision = Engine.evaluateNavigation(state, cfg, site.pattern, tabId, now, { skipIntervention });
-          if (skipIntervention) pendingPass.delete(tabId);
+          if (skipIntervention) consumePass(tabId);
+          const stAfter = state.sites[site.pattern];
+          if (stAfter && stAfter.session && stAfter.session.tabId === tabId && senderTab && senderTab.windowId != null) {
+            stAfter.session.windowId = senderTab.windowId;
+          }
           persistSoon();
           if (decision.action === 'block') {
             port.postMessage({ type: 'verdict', action: 'block', reason: decision.reason, until: decision.until });
-            await actOnTab(tabId, decision);
+            await actOnTab(tabId, decision, { target: msg.href || '' });
             return;
           }
           if (decision.action === 'intervene') {
@@ -537,7 +608,11 @@ chrome.runtime.onConnect.addListener((port) => {
             return;
           }
           pattern = site.pattern;
-          const decision = Engine.heartbeat(state, cfg, site.pattern, tabId, now, !!msg.focused);
+          // If the FocusFrost toolbar popup is open, the active page loses
+          // document.hasFocus() transiently. Treat it as focused so inspecting
+          // the popup never closes the user's tab.
+          const effectiveFocused = !!msg.focused || popupPorts.size > 0;
+          const decision = Engine.heartbeat(state, cfg, site.pattern, tabId, now, effectiveFocused);
           persistSoon();
           if (decision.action === 'close') {
             port.postMessage({ type: 'closed', reason: decision.reason, message: decision.message });
@@ -546,12 +621,12 @@ chrome.runtime.onConnect.addListener((port) => {
           }
           if (decision.action === 'block') {
             port.postMessage({ type: 'blocked', reason: decision.reason, until: decision.until });
-            await actOnTab(tabId, decision);
+            await actOnTab(tabId, decision, { target: msg.href || (await siteUrl(tabId)) });
             return;
           }
           if (decision.action === 'intervene') {
             port.postMessage({ type: 'blocked', reason: decision.reason });
-            await actOnTab(tabId, decision, { target: msg.href || siteUrl(tabId), mode: 'again' });
+            await actOnTab(tabId, decision, { target: msg.href || (await siteUrl(tabId)), mode: 'again' });
             return;
           }
           port.postMessage({
@@ -660,13 +735,24 @@ const handlers = {
     return statusPayload({ result: res });
   },
 
-  async endSession(message) {
+  async endSession(message, sender) {
     const pattern = message.site;
+    const stBefore = siteState(pattern);
+    const tabId =
+      message.tabId ||
+      (sender && sender.tab && sender.tab.id) ||
+      (stBefore && stBefore.session ? stBefore.session.tabId : null);
     const res = Engine.endSessionManually(state, cfg, pattern, Date.now());
     if (res.ok) {
-      const st = siteState(pattern);
-      const tabId = message.tabId || (st.session ? st.session.tabId : null);
-      if (tabId) await actOnTab(tabId, { action: 'close', reason: Engine.REASONS.MANUAL, cooldownSeconds: res.cooldownSeconds, label: pattern });
+      if (tabId) {
+        pushToTab(tabId, { type: 'closed', reason: Engine.REASONS.MANUAL });
+        await actOnTab(tabId, {
+          action: 'close',
+          reason: Engine.REASONS.MANUAL,
+          cooldownSeconds: res.cooldownSeconds,
+          label: (Engine.findSite(cfg, pattern) || {}).label || pattern,
+        });
+      }
       await persistNow();
     }
     updateBadge();
@@ -705,6 +791,13 @@ const handlers = {
     if (message.outcome === 'continue') {
       const tabId = (sender && sender.tab && sender.tab.id) || Number(message.tabId) || null;
       if (tabId != null && tabId > 0) grantPass(tabId, site.pattern, now);
+    } else if (message.mode === 'again') {
+      // Walking away from a mid-visit doomscroll brake ends the running visit
+      // and starts the cooldown.
+      const st = siteState(site.pattern);
+      if (st && st.session) {
+        Engine.endVisit(state, cfg, site, now, Engine.REASONS.MANUAL);
+      }
     }
     await persistNow();
     broadcastStatus();
@@ -736,8 +829,10 @@ const handlers = {
     const tabId = (sender && sender.tab && sender.tab.id) || Number(message.tabId) || null;
     if (tabId != null && tabId > 0 && site) grantPass(tabId, site.pattern, now);
 
+    const safeTarget =
+      typeof message.target === 'string' && /^https?:\/\//i.test(message.target) ? message.target : null;
     return statusPayload({
-      url: site ? `https://${site.pattern}` : null,
+      url: safeTarget || (site ? `https://${site.pattern}` : null),
       minutes: res.minutes,
       remainingToday: res.remainingToday,
     });
@@ -785,15 +880,27 @@ const handlers = {
   },
 
   async resetStats() {
-    state.stats = { day: Util.dayKey(Date.now()), blocked: 0, sessions: 0, focusSeconds: 0 };
+    state.stats = {
+      day: Util.dayKey(Date.now()),
+      blocked: 0,
+      sessions: 0,
+      focusSeconds: 0,
+      interventions: 0,
+      turnedAway: 0,
+      intentions: 0,
+    };
+    state.log = [];
     for (const key of Object.keys(state.sites)) {
       const st = state.sites[key];
       st.bestFocusSeconds = 0;
       st.focusSeconds = 0;
       st.blocked = 0;
       st.trips = 0;
+      st.lastBlockAt = 0;
+      st.lastBlockReason = null;
     }
     await persistNow();
+    updateBadge();
     return statusPayload();
   },
 

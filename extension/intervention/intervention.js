@@ -3,6 +3,7 @@
   'use strict';
 
   const Util = window.FFUtil;
+  const FFHold = window.FFHold;
   const $ = (id) => document.getElementById(id);
 
   /**
@@ -54,7 +55,12 @@
     closeBtn: $('closeBtn'),
     continueBtn: $('continueBtn'),
     continueSub: $('continueSub'),
+    extraIntentWrap: $('extraIntentWrap'),
+    extraIntention: $('extraIntention'),
+    extraIntentHint: $('extraIntentHint'),
     pauseBtn: $('pauseBtn'),
+    pauseFill: $('pauseFill'),
+    pauseLabel: $('pauseLabel'),
     pauseNote: $('pauseNote'),
     toast: $('toast'),
   };
@@ -62,9 +68,11 @@
   let status = null;
   let config = null;
   let finished = false;
+  let exerciseDone = false;
   let answers = [];
   let tabId = urlTabId;
   let toastTimer = null;
+  let pauseHold = null;
 
   function send(message) {
     return chrome.runtime.sendMessage(message).catch(() => ({ ok: false }));
@@ -118,9 +126,10 @@
 
     el.typed.addEventListener('input', onTyped);
     el.intention.addEventListener('input', onIntention);
+    if (el.extraIntention) el.extraIntention.addEventListener('input', updateExtraIntention);
     el.closeBtn.addEventListener('click', closeInstead);
     el.continueBtn.addEventListener('click', continueOn);
-    el.pauseBtn.addEventListener('click', openPause);
+    wirePauseHold();
 
     // Keyboard: Enter/Esc should not let anyone sneak through.
     window.addEventListener('keydown', (e) => {
@@ -158,7 +167,14 @@
   function renderGateButtons() {
     const pause = status && status.pause;
     if (pause) {
+      const minutes = (pause.presets || [5])[0];
+      const seconds = Math.round((pause.holdMs || 6000) / 1000);
       el.pauseBtn.disabled = !pause.canStart;
+      if (el.pauseLabel) {
+        el.pauseLabel.textContent = pause.canStart
+          ? `Hold ${seconds}s to pause (${minutes}m)`
+          : 'Pause unavailable';
+      }
       el.pauseNote.textContent = pause.canStart
         ? `${pause.remainingToday} left today`
         : pause.blockedReason === 'daily-limit'
@@ -169,6 +185,31 @@
     } else {
       el.pauseBtn.disabled = true;
     }
+  }
+
+  function wirePauseHold() {
+    if (!FFHold || !el.pauseBtn) return;
+    pauseHold = FFHold.create({
+      el: el.pauseBtn,
+      fill: el.pauseFill,
+      durationMs: () => (status && status.pause ? status.pause.holdMs : 6000),
+      canStart: () => !!(status && status.pause && status.pause.canStart),
+      onStart: () => {
+        el.pauseBtn.classList.add('holding');
+      },
+      onTick: ({ secondsLeft }) => {
+        if (el.pauseLabel) el.pauseLabel.textContent = `${secondsLeft}s — keep holding`;
+      },
+      onCancel: () => {
+        el.pauseBtn.classList.remove('holding');
+        renderGateButtons();
+      },
+      onComplete: () => {
+        el.pauseBtn.classList.remove('holding');
+        openPause();
+      },
+    });
+    pauseHold.attach();
   }
 
   /* ------------------------------------------------------------------ */
@@ -211,6 +252,9 @@
       if (finished) return;
       if (index >= queue.length) return completeBreathing();
       const phase = queue[index++];
+      const dur = Math.max(1, phase.seconds) + 's';
+      el.orb.style.transitionDuration = dur;
+      el.orbit.style.transitionDuration = dur;
       el.orb.className = 'orb ' + phase.cls;
       el.orbit.style.transform = phase.cls === 'inhale' ? 'scale(1.06)' : phase.cls === 'exhale' ? 'scale(0.94)' : 'scale(1.06)';
       el.phaseLabel.textContent = phase.name;
@@ -232,13 +276,20 @@
 
   function completeBreathing() {
     if (finished) return;
+    exerciseDone = true;
     el.orb.className = 'orb';
     el.phaseLabel.textContent = 'Done';
     el.phaseCount.textContent = '✓';
     el.breathTitle.textContent = 'That was the whole point.';
     el.breathLede.textContent = 'Notice whether you still want this.';
     showChoices(true);
-    unlockContinue('Continue to ' + siteLabel);
+    if (config.requireIntention && el.extraIntentWrap) {
+      el.extraIntentWrap.classList.remove('hidden');
+      updateExtraIntention();
+      if (el.extraIntention) el.extraIntention.focus();
+    } else {
+      unlockContinue('Continue to ' + siteLabel);
+    }
   }
 
   /* ------------------------------------------------------------------ */
@@ -252,9 +303,12 @@
     if (config.type === 'intention') {
       el.reflectTitle.textContent = 'One sentence first.';
       el.reflectLede.textContent = 'What are you actually about to do here?';
+      el.questions.classList.add('hidden');
+      el.questions.innerHTML = '';
     } else {
       el.reflectTitle.textContent = 'What are you here for?';
       el.reflectLede.textContent = 'Answer honestly. Nobody is reading this but you.';
+      el.questions.classList.remove('hidden');
     }
 
     const questions = [
@@ -276,30 +330,33 @@
     ];
 
     answers = [];
-    el.questions.innerHTML = '';
-    questions.forEach((q, qi) => {
-      const box = document.createElement('div');
-      box.className = 'question';
-      box.innerHTML = `<p>${q.text}</p><div class="options"></div>`;
-      const wrap = box.querySelector('.options');
-      q.options.forEach((label) => {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'opt';
-        b.textContent = label;
-        b.setAttribute('aria-pressed', 'false');
-        b.addEventListener('click', () => {
-          answers[qi] = label;
-          for (const other of wrap.children) other.setAttribute('aria-pressed', 'false');
-          b.setAttribute('aria-pressed', 'true');
-          updateReflectReady();
+    if (config.type !== 'intention') {
+      el.questions.innerHTML = '';
+      questions.forEach((q, qi) => {
+        const box = document.createElement('div');
+        box.className = 'question';
+        box.innerHTML = `<p>${q.text}</p><div class="options"></div>`;
+        const wrap = box.querySelector('.options');
+        q.options.forEach((label) => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'opt';
+          b.textContent = label;
+          b.setAttribute('aria-pressed', 'false');
+          b.addEventListener('click', () => {
+            answers[qi] = label;
+            for (const other of wrap.children) other.setAttribute('aria-pressed', 'false');
+            b.setAttribute('aria-pressed', 'true');
+            updateReflectReady();
+          });
+          wrap.appendChild(b);
         });
-        wrap.appendChild(b);
+        el.questions.appendChild(box);
       });
-      el.questions.appendChild(box);
-    });
+    }
 
     el.intentWrap.classList.remove('hidden');
+    if (config.type === 'intention') el.intention.focus();
 
     updateReflectReady();
   }
@@ -310,11 +367,12 @@
   };
 
   function updateReflectReady() {
-    // Intention mode insists on a sentence; reflection wants the three answers,
-    // or at least a written line (which is the honest version of the same thing).
+    // Intention mode (or requireIntention) insists on a sentence; reflection
+    // otherwise wants the three answers or a written line.
     const typedSomething = el.intention.value.trim().length >= 4;
     const answered = answers.filter(Boolean).length >= 3;
-    const ready = config.type === 'intention' ? typedSomething : answered || typedSomething;
+    const mustWrite = config.type === 'intention' || !!config.requireIntention;
+    const ready = mustWrite ? typedSomething : answered || typedSomething;
 
     if (ready) {
       el.intentHint.textContent = INTENT_HINT[config.type] || INTENT_HINT.reflect;
@@ -323,7 +381,7 @@
     }
 
     el.continueBtn.disabled = true;
-    if (config.type === 'intention') {
+    if (mustWrite) {
       // Say exactly why the button is asleep, right where the sentence goes.
       const left = Math.max(0, 4 - el.intention.value.trim().length);
       el.continueSub.textContent = 'write your intention first';
@@ -339,6 +397,25 @@
       missing > 0
         ? missing + ' question' + (missing === 1 ? '' : 's') + ' to go — or skip straight to the one line.'
         : INTENT_HINT.reflect;
+  }
+
+  function updateExtraIntention() {
+    if (!exerciseDone || !config || !config.requireIntention) return;
+    const text = (el.extraIntention && el.extraIntention.value.trim()) || '';
+    if (text.length >= 4) {
+      if (el.extraIntentHint) el.extraIntentHint.textContent = 'Saved to today’s log.';
+      unlockContinue('Continue to ' + siteLabel);
+    } else {
+      el.continueBtn.disabled = true;
+      const left = Math.max(0, 4 - text.length);
+      el.continueSub.textContent = 'write your intention first';
+      if (el.extraIntentHint) {
+        el.extraIntentHint.textContent =
+          text.length === 0
+            ? 'One short line is required before you can continue.'
+            : 'Just ' + left + ' more character' + (left === 1 ? '' : 's') + '.';
+      }
+    }
   }
 
   function onIntention() {
@@ -393,10 +470,19 @@
     paintPhrase(exactSoFar ? typed : '');
 
     if (exactSoFar && typed.length >= phrase.length) {
+      exerciseDone = true;
       el.typeStatus.textContent = 'Matched. Good.';
-      unlockContinue('Continue to ' + siteLabel);
-      el.continueBtn.focus();
+      if (config.requireIntention && el.extraIntentWrap) {
+        el.extraIntentWrap.classList.remove('hidden');
+        updateExtraIntention();
+        if (el.extraIntention) el.extraIntention.focus();
+      } else {
+        unlockContinue('Continue to ' + siteLabel);
+        el.continueBtn.focus();
+      }
     } else {
+      exerciseDone = false;
+      el.continueBtn.disabled = true;
       el.typeStatus.textContent = `${typed.length}/${phrase.length} characters`;
     }
   }
@@ -413,7 +499,7 @@
 
   async function continueOn() {
     if (finished || el.continueBtn.disabled) return;
-    const intention = el.intention.value.trim();
+    const intention = el.intention.value.trim() || (el.extraIntention ? el.extraIntention.value.trim() : '');
     if (preview) {
       // Show the real outcome without recording anything or leaving the page.
       finish('continue');
@@ -424,6 +510,7 @@
     await send({
       type: 'interventionDone',
       outcome: 'continue',
+      mode,
       site,
       target,
       tabId,
@@ -449,12 +536,13 @@
       return;
     }
     finished = true;
-    await send({ type: 'interventionDone', outcome: 'close', site, target, tabId, answers: answers.filter(Boolean) });
-    // Walk away: if there is a page behind us, go back; otherwise close the tab.
+    await send({ type: 'interventionDone', outcome: 'close', mode, site, target, tabId, answers: answers.filter(Boolean) });
+    // Walk away: on a mid-visit brake always close the tab (going back returns
+    // straight to the site); otherwise go back if there is history behind us.
     try {
       const tab = await chrome.tabs.getCurrent();
       if (tab && tab.id != null) {
-        if (history.length > 1) history.back();
+        if (mode !== 'again' && history.length > 1) history.back();
         else chrome.tabs.remove(tab.id);
       } else if (history.length > 1) {
         history.back();
@@ -469,6 +557,7 @@
     finished = true;
     showStage('done');
     el.alternative.classList.add('hidden');
+    if (el.extraIntentWrap) el.extraIntentWrap.classList.add('hidden');
     el.doneTitle.textContent = outcome === 'continue' ? 'Your call.' : 'Good choice.';
     el.doneLede.textContent =
       outcome === 'continue' ? 'Opening ' + siteLabel + ' — the clock starts now.' : 'Closing this tab.';
@@ -483,19 +572,27 @@
   /* ------------------------------------------------------------------ */
 
   async function openPause() {
+    if (preview) {
+      toast('Preview mode — no real pause started');
+      if (pauseHold) pauseHold.reset();
+      renderGateButtons();
+      return;
+    }
     if (!status || !status.pause || !status.pause.canStart) {
       toast('No pauses left right now');
       return;
     }
     const minutes = (status.pause.presets || [5])[0];
     const res = await send({ type: 'startPause', minutes });
-    if (res && res.ok) {
+    if (res && res.ok && res.result && res.result.ok !== false) {
       toast(`Paused for ${minutes} min`);
       setTimeout(() => {
         if (target) goTo(target, tabId);
       }, 500);
     } else {
       toast('Could not pause');
+      if (pauseHold) pauseHold.reset();
+      renderGateButtons();
     }
   }
 

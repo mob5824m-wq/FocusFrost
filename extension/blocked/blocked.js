@@ -21,7 +21,14 @@
   const params = new URLSearchParams(location.search);
   const site = params.get('site') || 'this site';
   const reason = params.get('reason') || 'cooldown';
+  const target = params.get('target') || '';
+  const preview = params.get('preview') === '1';
   const initialUntil = Number(params.get('until')) || 0;
+
+  function returnUrl(match) {
+    if (target && /^https?:\/\//i.test(target)) return target;
+    return `https://${(match && match.pattern) || site}`;
+  }
 
   let until = initialUntil;
   let cooldownTotal = 0;
@@ -68,6 +75,7 @@
   const labelFor = {
     'second-tab': 'Already open elsewhere',
     cooldown: 'Cooling down',
+    schedule: 'Focus hours',
     'daily-limit': 'Out of pauses',
   };
 
@@ -181,14 +189,46 @@
     if (selectedMinutes === null) selectedMinutes = res.pause.presets[0] || 5;
 
     const match = res.sites.find((s) => s.pattern === site);
+
+    if (reason === 'schedule') {
+      const sched = res.schedule || {};
+      const stillBlocked = sched.active && !(res.pause.active && sched.pausable);
+      if (!preview && !stillBlocked) {
+        unlocked(match);
+        return;
+      }
+      if (sched.endsAt) until = sched.endsAt;
+      if (!cooldownTotal) cooldownTotal = Math.max(1000, until - Date.now());
+
+      el.reasonBadge.className = 'badge cooling';
+      el.reasonBadge.textContent = (sched.block && sched.block.label) || labelFor.schedule;
+      el.title.textContent = `${siteName} is blocked for focus hours.`;
+      el.subtitle.textContent = sched.block
+        ? `${sched.block.label} (${sched.block.start}–${sched.block.end}) is active right now.`
+        : 'A scheduled focus window is active right now.';
+      const endsAt = until ? new Date(until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
+      el.detail.textContent = sched.pausable
+        ? `Focus hours end at ${endsAt}. You allowed hold-to-pause to override this window.`
+        : `Focus hours end at ${endsAt}. Pausing is disabled during focus hours.`;
+      el.pause.classList.toggle('hidden', !sched.pausable);
+      if (!sched.pausable) el.panel.classList.add('hidden');
+      el.stats.textContent = `${res.stats.blocked} distraction${res.stats.blocked === 1 ? '' : 's'} blocked today · ${Util.humanDuration(
+        res.stats.focusSeconds
+      )} focused · ${res.pause.remainingToday} pause${res.pause.remainingToday === 1 ? '' : 's'} left`;
+      renderPauseUi();
+      tick();
+      await loadBreatheOffer(res);
+      return;
+    }
+
     if (match && match.cooldownUntil) {
       until = match.cooldownUntil;
       cooldownTotal = (match.cooldownSeconds || 600) * 1000;
-    } else if (match && !match.cooldownUntil && reason !== 'second-tab') {
+    } else if (!preview && match && !match.cooldownUntil && reason !== 'second-tab') {
       // The lockout was lifted (pause started, settings changed, cooldown ended).
       unlocked(match);
       return;
-    } else if (res.pause.active && reason !== 'second-tab') {
+    } else if (!preview && res.pause.active && reason !== 'second-tab') {
       unlocked(match);
       return;
     }
@@ -237,7 +277,7 @@
     breathing = false;
     clearBreathTimers();
     setTimeout(() => {
-      goTo(`https://${(match && match.pattern) || site}`);
+      goTo(returnUrl(match));
     }, 900);
   }
 
@@ -273,6 +313,7 @@
     el.panel.classList.add('hidden');
     el.breathePanel.classList.remove('hidden');
     el.breatheBtn.classList.add('hidden');
+    if (el.breathePanel.scrollIntoView) el.breathePanel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     startBreathing();
   }
 
@@ -328,14 +369,22 @@
     el.breatheTitle.textContent = 'That was the pause.';
     el.breatheMsg.textContent = 'Unlocking…';
 
-    const res = await send({ type: 'breathePass', site, tabId: Number(params.get('tab')) || null });
+    if (preview) {
+      el.breatheLede.textContent = 'Preview mode — no pause was spent.';
+      el.breatheMsg.textContent = `On the real page, ${siteName} opens now.`;
+      toast('Preview complete — nothing was spent');
+      setTimeout(() => closeBreathe(), 1800);
+      return;
+    }
+
+    const res = await send({ type: 'breathePass', site, target, tabId: Number(params.get('tab')) || null });
     if (res && res.ok) {
       el.breatheLede.textContent = `Open for ${res.minutes} minute${res.minutes === 1 ? '' : 's'} — ${
         res.remainingToday
       } pause${res.remainingToday === 1 ? '' : 's'} left today.`;
       el.breatheMsg.textContent = `Going to ${siteName} now.`;
       toast(`Breathed through it — ${res.minutes} min`);
-      const url = res.url || `https://${site}`;
+      const url = res.url || returnUrl(null);
       setTimeout(() => goTo(url, Number(params.get('tab')) || null), 900);
     } else {
       const why =
@@ -391,12 +440,16 @@
 
   el.pause.addEventListener('click', () => {
     el.panel.classList.toggle('hidden');
-    if (!el.panel.classList.contains('hidden')) renderPauseUi();
+    if (!el.panel.classList.contains('hidden')) {
+      renderPauseUi();
+      if (el.panel.scrollIntoView) el.panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
   });
   el.closePanel.addEventListener('click', () => el.panel.classList.add('hidden'));
 
   function renderPauseUi() {
     if (!status) return;
+    if (hold.holding()) return;
     const pause = status.pause;
     const presetsSig = pause.presets.join(',');
     if (el.presets.dataset.sig !== presetsSig || el.presets.childElementCount === 0) {
@@ -476,11 +529,20 @@
     },
     onComplete: async () => {
       el.hold.classList.remove('holding');
+      if (preview) {
+        el.holdLabel.textContent = 'Preview complete';
+        toast('Preview mode — no real pause started');
+        setTimeout(() => {
+          hold.reset();
+          renderPauseUi();
+        }, 1200);
+        return;
+      }
       el.holdLabel.textContent = 'Unlocking…';
       const res = await send({ type: 'startPause', minutes: selectedMinutes });
-      if (res && res.ok) {
+      if (res && res.ok && res.result && res.result.ok !== false) {
         toast(`Paused for ${selectedMinutes} min. The shield is off.`);
-        setTimeout(() => goTo(`https://${site}`), 600);
+        setTimeout(() => goTo(returnUrl(null)), 600);
       } else {
         toast('Pause refused — the limit is the point.');
         hold.reset();
@@ -491,11 +553,12 @@
 
   hold.attach();
 
-
-  el.back.addEventListener('click', () => {
-    if (history.length > 1) history.back();
-    else location.href = 'chrome://newtab';
-  });
+  if (reason !== 'second-tab') {
+    el.back.addEventListener('click', () => {
+      if (history.length > 1) history.back();
+      else location.href = 'chrome://newtab';
+    });
+  }
   el.settings.addEventListener('click', () => send({ type: 'openOptions' }));
 
   refresh();

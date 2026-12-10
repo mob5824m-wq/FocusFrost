@@ -58,6 +58,9 @@
     if (status.pause.active) {
       badge.textContent = `Paused ${Util.clock(status.pause.remaining / 1000)}`;
       badge.className = 'badge paused';
+    } else if (status.schedule && status.schedule.active) {
+      badge.textContent = (status.schedule.block && status.schedule.block.label) || 'Focus hours';
+      badge.className = 'badge cooling';
     } else if (status.totals.active) {
       badge.textContent = `${status.totals.active} site open`;
       badge.className = 'badge active';
@@ -342,6 +345,7 @@
   /** Keep the label honest: how long the hold is, and whether it can run. */
   function renderClearAll() {
     if (!status) return;
+    if (clearAll.holding()) return;
     const seconds = Math.round(clearAll.duration() / 1000);
     $('clearAllLabel').textContent = `Hold ${seconds}s to clear all locks`;
     $('clearAll').disabled = !status.sites.some(

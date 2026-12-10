@@ -87,6 +87,13 @@
         </div>
       </div>
 
+      <label class="intent-field hidden" id="extraIntentWrap">
+        <span>Before you continue — state your intention</span>
+        <input type="text" id="extraIntention" maxlength="160" autocomplete="off" spellcheck="false"
+          placeholder="e.g. watch one talk, then close the tab" />
+        <span class="hint" id="extraIntentHint">One short line is required to continue.</span>
+      </label>
+
       <div class="choices" id="choices">
         <button id="closeBtn" class="btn btn-primary wide">
           <span class="choice-main">Not now — close this tab</span>
@@ -99,8 +106,11 @@
       </div>
 
       <div class="timebox" id="timebox">
-        <span class="tiny dim">needs it for real?</span>
-        <button id="pauseBtn" class="btn btn-sm btn-ghost" disabled>Pause productivity shield</button>
+        <span class="tiny dim">need it for real?</span>
+        <button id="pauseBtn" class="hold hold-inline" type="button" disabled>
+          <span class="hold-fill" id="pauseFill"></span>
+          <span class="hold-label" id="pauseLabel">Hold to pause</span>
+        </button>
         <span class="tiny dim" id="pauseNote"></span>
       </div>
     </footer>
@@ -109,6 +119,7 @@
   <div id="toast" class="toast"></div>
 
   <script src="../shared/util.js"></script>
+  <script src="../shared/hold.js"></script>
   <script src="intervention.js"></script>
 </body>
 </html>

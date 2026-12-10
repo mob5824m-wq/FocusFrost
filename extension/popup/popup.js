@@ -31,12 +31,22 @@
     statBlocked: $('statBlocked'),
     dashboard: $('dashboard'),
     statTurnedAway: $('statTurnedAway'),
+    currentTabBar: $('currentTabBar'),
+    currentTabHost: $('currentTabHost'),
+    currentTabAction: $('currentTabAction'),
     toast: $('toast'),
   };
 
   let status = null;
   let selectedMinutes = null;
   let toastTimer = null;
+  let currentTab = null;
+
+  // Tell the background worker that our popup is open so opening the toolbar
+  // popup does not trigger a blur-close on the user's active tracked tab.
+  try {
+    chrome.runtime.connect({ name: 'focusfrost-popup' });
+  } catch (_) {}
 
   function send(message) {
     return chrome.runtime.sendMessage(message).catch((err) => ({ ok: false, error: String(err) }));
@@ -70,7 +80,23 @@
     retries = 0;
     status = res;
     if (selectedMinutes === null) selectedMinutes = res.pause.presets[0] || 5;
+    await inspectCurrentTab();
     render();
+  }
+
+  async function inspectCurrentTab() {
+    try {
+      const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+      const tab = tabs && tabs[0];
+      if (!tab || !tab.url || !/^https?:\/\//i.test(tab.url)) {
+        currentTab = null;
+        return;
+      }
+      const host = Util.normalizeSite(new URL(tab.url).hostname);
+      currentTab = host ? { id: tab.id, host, url: tab.url } : null;
+    } catch (_) {
+      currentTab = null;
+    }
   }
 
   function render() {
@@ -98,6 +124,16 @@
       sub = `Tracked sites stay open for ${Util.humanDuration(pause.remaining / 1000)} more.`;
       color = '#7fd3ff';
       progress = pause.remaining / Math.max(1, (pause.minutes || 1) * 60000);
+    } else if (status.schedule && status.schedule.active) {
+      const sched = status.schedule;
+      const left = Math.max(0, (sched.endsAt || 0) - now);
+      label = (sched.block && sched.block.label) || 'Focus hours';
+      clockText = left ? Util.clock(left / 1000) : 'Active';
+      sub = sched.pausable
+        ? 'Focus hours active — pauses can override.'
+        : 'Focus hours active — tracked sites are locked.';
+      color = '#9d8cff';
+      progress = 1;
     } else if (active.length) {
       const s = active[0];
       const remaining = s.session.remainingSeconds;
@@ -140,6 +176,7 @@
     el.usageChip.textContent = `${pause.usedToday}/${pause.maxPerDay} pauses today`;
     el.usageChip.className = 'badge ' + (pause.remainingToday === 0 ? 'cooling' : 'off');
 
+    renderCurrentTab();
     renderPresets(pause);
     renderHold(pause);
     renderSites(active, cooling);
@@ -198,13 +235,43 @@
     }
   }
 
+  function renderCurrentTab() {
+    if (!el.currentTabBar || !currentTab || !status) {
+      if (el.currentTabBar) el.currentTabBar.classList.add('hidden');
+      return;
+    }
+    const matched = status.sites.find(
+      (s) => currentTab.host === s.pattern || currentTab.host.endsWith('.' + s.pattern)
+    );
+    if (!matched) {
+      el.currentTabBar.classList.remove('hidden');
+      el.currentTabHost.textContent = currentTab.host;
+      el.currentTabAction.textContent = '+ Track site';
+      el.currentTabAction.className = 'btn btn-sm';
+      el.currentTabAction.dataset.mode = 'add';
+      return;
+    }
+    if (matched.session) {
+      el.currentTabBar.classList.remove('hidden');
+      el.currentTabHost.textContent = matched.label + ' (active)';
+      el.currentTabAction.textContent = 'End visit';
+      el.currentTabAction.className = 'btn btn-sm btn-danger';
+      el.currentTabAction.dataset.mode = 'end';
+      el.currentTabAction.dataset.site = matched.pattern;
+      return;
+    }
+    el.currentTabBar.classList.add('hidden');
+  }
+
   function renderHold(pause) {
     syncPresetSelection(pause);
     const canPause = pause.canStart && selectedMinutes && status.enabled;
     // Never disabled mid-hold: that drops pointer capture and breaks the
     // gesture. Visual state only.
+    const isHolding = hold.holding();
+    el.holdBtn.classList.toggle('holding', isHolding);
+    if (isHolding) return;
     el.holdBtn.disabled = !canPause;
-    el.holdBtn.classList.toggle('holding', hold.holding());
     const seconds = Math.round(pause.holdMs / 1000);
 
     if (pause.active) {
@@ -327,7 +394,7 @@
     onComplete: async () => {
       el.holdBtn.classList.remove('holding');
       const res = await send({ type: 'startPause', minutes: selectedMinutes });
-      if (res && res.ok) {
+      if (res && res.ok && res.result && res.result.ok !== false) {
         const r = res.result || {};
         toast(`Paused for ${r.minutes || selectedMinutes} min — focus mode is off duty`);
         if (navigator.vibrate) navigator.vibrate(18);
@@ -405,6 +472,38 @@
       toast('Could not save');
     }
   });
+
+  if (el.currentTabAction) {
+    el.currentTabAction.addEventListener('click', async () => {
+      if (!status || !currentTab) return;
+      const mode = el.currentTabAction.dataset.mode;
+      if (mode === 'add') {
+        const defaults = status.defaults || Config.defaultSettings().defaults;
+        const newSite = Config.makeSite(currentTab.host, {
+          cooldownSeconds: defaults.cooldownSeconds,
+          graceSeconds: defaults.graceSeconds,
+          maxSessionSeconds: defaults.maxSessionSeconds,
+        });
+        const base = status.settings || settingsFromStatus();
+        const nextSites = (base.sites || []).concat(newSite);
+        const merged = Config.mergeEdits(base, { sites: nextSites });
+        const res = await send({ type: 'saveSettings', settings: merged });
+        if (res && res.ok) {
+          status = res;
+          toast(`Now tracking ${newSite.label}`);
+          render();
+        }
+      } else if (mode === 'end') {
+        const site = el.currentTabAction.dataset.site;
+        const res = await send({ type: 'endSession', site, tabId: currentTab.id });
+        if (res && res.ok) {
+          status = res;
+          toast('Session ended');
+          render();
+        }
+      }
+    });
+  }
 
   el.resumeBtn.addEventListener('click', async () => {
     const res = await send({ type: 'stopPause' });

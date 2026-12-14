@@ -91,6 +91,10 @@
   }
 
   function prettySite(str) {
+    if (Util && typeof Util.siteLabel === 'function') {
+      const nice = Util.siteLabel(str);
+      if (nice) return nice;
+    }
     const base = String(str).split('.').slice(0, -1).join('.') || String(str);
     return base.replace(/(^|\.)([a-z])/g, (m, d, c) => d + c.toUpperCase());
   }

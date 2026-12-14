@@ -46,6 +46,20 @@
     return Math.min(max, Math.max(min, n));
   }
 
+  /**
+   * Subdomains that are distinct products rather than mirrors of their parent
+   * domain. Blocking `youtube.com` should still block `www.youtube.com` and
+   * `m.youtube.com`, while leaving YouTube Music (`music.youtube.com`) open.
+   */
+  const SEPARATE_SUBDOMAINS = {
+    'youtube.com': ['music.youtube.com'],
+  };
+
+  const KNOWN_SITE_LABELS = {
+    'youtube.com': 'YouTube',
+    'music.youtube.com': 'YouTube Music',
+  };
+
   /** "youtube.com", "https://www.reddit.com/r/all" -> "reddit.com" */
   function normalizeSite(input) {
     let s = String(input == null ? '' : input).trim().toLowerCase();
@@ -63,11 +77,85 @@
     return s;
   }
 
-  /** Pretty label for a site pattern: "youtube.com" -> "Youtube" */
+  /** Subdomains carved out as separate services from `pattern`. */
+  function excludedSubdomains(pattern, extra) {
+    const pat = normalizeSite(pattern);
+    const base = (pat && SEPARATE_SUBDOMAINS[pat]) || [];
+    const more = Array.isArray(extra) ? extra.map(normalizeSite).filter(Boolean) : [];
+    if (base.length && more.length) return Array.from(new Set(base.concat(more)));
+    return base.length ? base.slice() : more;
+  }
+
+  /**
+   * Does `hostname` belong to `pattern`?
+   * Subdomains match (`m.youtube.com` -> `youtube.com`) unless the subdomain is
+   * a distinct service excluded from the parent (`music.youtube.com`).
+   */
+  function hostMatchesPattern(hostname, pattern, extraExcludes) {
+    const host = normalizeSite(hostname);
+    const pat = normalizeSite(pattern);
+    if (!host || !pat) return false;
+    if (host !== pat && !host.endsWith('.' + pat)) return false;
+    if (host !== pat) {
+      const excluded = excludedSubdomains(pat, extraExcludes);
+      for (const sub of excluded) {
+        if (host === sub || host.endsWith('.' + sub)) return false;
+      }
+    }
+    return true;
+  }
+
+  /** Find the most specific tracked site entry covering `hostname`, or null. */
+  function matchSite(sites, hostname) {
+    const host = normalizeSite(hostname);
+    if (!host || !Array.isArray(sites)) return null;
+    let best = null;
+    for (const site of sites) {
+      if (!site || !site.pattern) continue;
+      if (hostMatchesPattern(host, site.pattern, site.excludeSubdomains)) {
+        if (!best || site.pattern.length > best.pattern.length) best = site;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Return the parent tracked site if `hostname` is an excluded separate
+   * subdomain of one (e.g. `music.youtube.com` when `youtube.com` is tracked).
+   */
+  function isExcludedFromTracked(sites, hostname) {
+    const host = normalizeSite(hostname);
+    if (!host || !Array.isArray(sites)) return null;
+    if (matchSite(sites, host)) return null;
+    for (const site of sites) {
+      if (!site || !site.pattern) continue;
+      const pat = normalizeSite(site.pattern);
+      if (!pat || (host !== pat && !host.endsWith('.' + pat))) continue;
+      const excluded = excludedSubdomains(pat, site.excludeSubdomains);
+      if (excluded.some((sub) => host === sub || host.endsWith('.' + sub))) return site;
+    }
+    return null;
+  }
+
+  function knownSiteLabel(input) {
+    const host = normalizeSite(input);
+    if (!host) return '';
+    if (KNOWN_SITE_LABELS[host]) return KNOWN_SITE_LABELS[host];
+    for (const key of Object.keys(KNOWN_SITE_LABELS)) {
+      if (host.endsWith('.' + key) && hostMatchesPattern(host, key)) {
+        return KNOWN_SITE_LABELS[key];
+      }
+    }
+    return '';
+  }
+
+  /** Pretty label for a site pattern: "youtube.com" -> "YouTube" */
   function siteLabel(pattern) {
-    const base = String(pattern || '').split('.').slice(0, -1).join('.') || pattern || '';
+    const norm = normalizeSite(pattern);
+    if (norm && KNOWN_SITE_LABELS[norm]) return KNOWN_SITE_LABELS[norm];
+    const base = String(norm || pattern || '').split('.').slice(0, -1).join('.') || pattern || '';
     return base
-      .replace(/[-_]+/g, ' ')
+      .replace(/[._-]+/g, ' ')
       .replace(/\b[a-z]/g, (c) => c.toUpperCase())
       .trim();
   }
@@ -111,11 +199,17 @@
   }
 
   return {
+    SEPARATE_SUBDOMAINS,
     clock,
     humanDuration,
     dayKey,
     clamp,
     normalizeSite,
+    excludedSubdomains,
+    hostMatchesPattern,
+    matchSite,
+    isExcludedFromTracked,
+    knownSiteLabel,
     siteLabel,
     uid,
     plural,

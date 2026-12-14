@@ -160,15 +160,31 @@
     if (!raw) return null;
     const pattern = Util.normalizeSite(raw.pattern);
     if (!pattern) return null;
-    return {
+    const rawLabel = raw.label == null ? '' : String(raw.label).trim();
+    const label = (!rawLabel || (pattern === 'youtube.com' && rawLabel === 'Youtube')
+      ? Util.siteLabel(pattern)
+      : rawLabel
+    ).slice(0, 40);
+    const out = {
       id: String(raw.id || Util.uid('site')),
       pattern,
-      label: String(raw.label || Util.siteLabel(pattern)).slice(0, 40),
+      label,
       enabled: raw.enabled !== false,
       cooldownSeconds: num(raw.cooldownSeconds, defaults.cooldownSeconds, LIMITS.cooldownSeconds),
       graceSeconds: num(raw.graceSeconds, defaults.graceSeconds, LIMITS.graceSeconds),
       maxSessionSeconds: num(raw.maxSessionSeconds, defaults.maxSessionSeconds, LIMITS.maxSessionSeconds),
     };
+    if (Array.isArray(raw.excludeSubdomains)) {
+      const ex = Array.from(
+        new Set(
+          raw.excludeSubdomains
+            .map(Util.normalizeSite)
+            .filter((s) => s && s !== pattern && s.endsWith('.' + pattern))
+        )
+      ).slice(0, 20);
+      if (ex.length) out.excludeSubdomains = ex;
+    }
+    return out;
   }
 
   const DAY = /^([01]\d|2[0-3]):([0-5]\d)$/;

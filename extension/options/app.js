@@ -190,6 +190,7 @@ function mergeSettings(res) {
       pattern: s.pattern,
       label: s.label,
       enabled: s.enabled,
+      excludeSubdomains: s.excludeSubdomains,
       cooldownSeconds: s.cooldownSeconds,
       graceSeconds: s.graceSeconds,
       maxSessionSeconds: s.maxSessionSeconds,

@@ -369,9 +369,14 @@
     const graceChip = el('span', { class: 'badge off', text: App.human(site.graceSeconds) + ' grace' });
     const capChip = el('span', { class: 'badge off', text: App.human(site.maxSessionSeconds) + ' cap' });
 
+    const excluded = Util.excludedSubdomains(site.pattern, site.excludeSubdomains);
+    const hostText = excluded.length
+      ? `${site.pattern} · excludes ${excluded.join(', ')}`
+      : site.pattern;
+
     const top = el('div', { class: 'site-top' }, [
       faviconCell(site),
-      el('div', {}, [el('div', { class: 'site-name', text: site.label }), el('div', { class: 'site-host', text: site.pattern })]),
+      el('div', {}, [el('div', { class: 'site-name', text: site.label }), el('div', { class: 'site-host', text: hostText })]),
       el('div', { class: 'site-chips' }, [chip, lockChip, graceChip, capChip]),
       toggle,
     ]);

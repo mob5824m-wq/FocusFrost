@@ -248,15 +248,7 @@
 
   /** Is `hostname` covered by a tracked site pattern? Most specific wins. */
   function findSite(cfg, hostname) {
-    const host = Util.normalizeSite(hostname);
-    if (!host) return null;
-    let best = null;
-    for (const site of cfg.sites) {
-      if (host === site.pattern || host.endsWith('.' + site.pattern)) {
-        if (!best || site.pattern.length > best.pattern.length) best = site;
-      }
-    }
-    return best;
+    return Util.matchSite(cfg && cfg.sites, hostname);
   }
 
   function graceEndsAt(session, site) {
@@ -873,6 +865,7 @@
         pattern: site.pattern,
         label: site.label,
         enabled: site.enabled,
+        excludeSubdomains: site.excludeSubdomains,
         cooldownSeconds: site.cooldownSeconds,
         graceSeconds: site.graceSeconds,
         maxSessionSeconds: site.maxSessionSeconds,

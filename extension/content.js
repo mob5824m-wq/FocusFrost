@@ -29,6 +29,8 @@
   // A site you have switched off is still tracked; the chip says so instead of
   // implying FocusFrost is watching a site it will never enforce on.
   let standDown = false;
+  let untracked = false;
+  let hostLabel = '';
   // Collapsing the chip is the user's decision, so it has to outlive the next
   // tick — and a service-worker restart, which tears this script down and runs
   // it again. Kept per site, so YouTube and Reddit remember separately.
@@ -116,9 +118,11 @@
         dead = true;
         return; // the worker is redirecting the tab
       }
-      siteCfg = msg.siteCfg || siteCfg;
+      siteCfg = msg.reason === 'untracked' ? null : msg.siteCfg || siteCfg;
+      if (typeof msg.hostLabel === 'string') hostLabel = msg.hostLabel;
       behavior = Object.assign({ showChip: true }, msg.behavior || behavior);
       standDown = msg.reason === 'disabled';
+      untracked = msg.reason === 'untracked';
       session = msg.session || null;
       pause = msg.pause || pause;
       // Only an explicit "switched off" hides the chip. An untracked verdict
@@ -416,6 +420,18 @@
         title: (siteCfg && (siteCfg.label || siteCfg.pattern)) || 'FocusFrost',
         sub: 'Switched off for this site — nothing will be closed.',
         clock: '–',
+        color: '#93a3c4',
+        offset: CIRC,
+        urgent: false,
+        showEnd: false,
+      };
+    }
+
+    if (untracked) {
+      return {
+        title: hostLabel || 'FocusFrost',
+        sub: 'Not blocked — nothing will be closed.',
+        clock: '•',
         color: '#93a3c4',
         offset: CIRC,
         urgent: false,

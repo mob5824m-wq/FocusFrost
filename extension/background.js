@@ -553,12 +553,14 @@ chrome.runtime.onConnect.addListener((port) => {
           const site = Engine.findSite(cfg, msg.host || '');
           if (!site || !site.enabled || !cfg.enabled) {
             // Still name the site when we know it, so the page can show a chip
-            // that says "switched off" instead of nothing at all.
+            // that says "switched off" (or "not blocked") instead of nothing.
             port.postMessage({
               type: 'verdict',
               action: 'allow',
               reason: !site ? 'untracked' : 'disabled',
               siteCfg: site || null,
+              hostLabel: !site ? Util.knownSiteLabel(msg.host || '') : null,
+              behavior: cfg.behavior,
               enabled: !!cfg.enabled,
             });
             return;
@@ -604,7 +606,14 @@ chrome.runtime.onConnect.addListener((port) => {
           const now = Date.now();
           const site = Engine.findSite(cfg, msg.host || '');
           if (!site) {
-            port.postMessage({ type: 'verdict', action: 'allow', reason: 'untracked' });
+            port.postMessage({
+              type: 'verdict',
+              action: 'allow',
+              reason: 'untracked',
+              hostLabel: Util.knownSiteLabel(msg.host || ''),
+              behavior: cfg.behavior,
+              enabled: !!cfg.enabled,
+            });
             return;
           }
           pattern = site.pattern;

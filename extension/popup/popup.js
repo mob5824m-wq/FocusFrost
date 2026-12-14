@@ -240,12 +240,14 @@
       if (el.currentTabBar) el.currentTabBar.classList.add('hidden');
       return;
     }
-    const matched = status.sites.find(
-      (s) => currentTab.host === s.pattern || currentTab.host.endsWith('.' + s.pattern)
-    );
+    const matched = Util.matchSite(status.sites, currentTab.host);
     if (!matched) {
+      const carvedOut = Util.isExcludedFromTracked(status.sites, currentTab.host);
+      const niceLabel = Util.knownSiteLabel(currentTab.host);
       el.currentTabBar.classList.remove('hidden');
-      el.currentTabHost.textContent = currentTab.host;
+      el.currentTabHost.textContent = carvedOut
+        ? `${niceLabel || currentTab.host} · not blocked`
+        : currentTab.host;
       el.currentTabAction.textContent = '+ Track site';
       el.currentTabAction.className = 'btn btn-sm';
       el.currentTabAction.dataset.mode = 'add';
@@ -445,6 +447,7 @@
         pattern: s.pattern,
         label: s.label,
         enabled: s.enabled,
+        excludeSubdomains: s.excludeSubdomains,
         cooldownSeconds: s.cooldownSeconds,
         graceSeconds: s.graceSeconds,
         maxSessionSeconds: s.maxSessionSeconds,
